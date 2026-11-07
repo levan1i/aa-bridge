@@ -38,6 +38,14 @@ caller <-> phone ==Bluetooth SCO (8 kHz mono)==> Beagle (aa_bt.py + callaudio.py
   reduction on (`AA_CALL_AEC_DENOISE=1`, the default). `AA_CALL_AEC=0`, or no `libspeexdsp1`, falls back to turning the mic
   down, held for the measured delay plus `AA_CALL_ECHO_MARGIN` (0.3 s). `aa_bt.log` shows which one runs, the delay found and,
   after each call, a summary.
+* **Delay trimming.** The echo delay is mostly the car's playback buffer, and it differs from call to call (620 ms to 1.6 s
+  seen on the IM L6). Audio the car holds also plays after the call ends. When the measured delay is more than
+  `AA_CALL_TRIM_OVER` (150 ms) above `AA_CALL_TRIM_TARGET` (700 ms), the bridge leaves that much of the caller's pauses out of
+  what it sends to the car: only silence (`AA_CALL_TRIM_QUIET`), always keeping the first `AA_CALL_TRIM_KEEP` (60 ms) of each
+  pause. The canceller's reference is what the car actually got, so it stays lined up through a trim. About 6 s later the delay
+  is measured again; if it did not come down, the delay is not in the car's buffer and trimming stops for that call. Until then
+  a second canceller runs that assumes exactly that, and whichever leaves less echo is used. `AA_CALL_TRIM=0` turns it off.
+  After each call `aa_bt.log` shows how much was left out and how full this side's mic buffer was.
 * Restarting `aa-bt` drops the phone's Bluetooth headset link while Android Auto keeps running over Wi-Fi; `aa_bt.py` asks the
   phone to reopen it after about 20 s, so calls come back to the car.
 * Enable with `AA_CALLS=1` in `/etc/beagle-aa-bridge/env`, then restart `aa-bt` and `standalone`.

@@ -41,6 +41,12 @@ AEC_SUPPRESS = int(os.environ.get("AA_CALL_AEC_SUPPRESS", "-40"))   # dB of left
 AEC_DENOISE = os.environ.get("AA_CALL_AEC_DENOISE", "1") == "1"  # speex only applies the echo suppression with this on
 AEC_DUCK = float(os.environ.get("AA_CALL_AEC_DUCK", "1"))       # also turn the mic down while the caller talks (1 = no)
 AEC_WARMUP = float(os.environ.get("AA_CALL_AEC_WARMUP", "2"))  # seconds the canceller needs to learn; the mic is turned down meanwhile
+TRIM = os.environ.get("AA_CALL_TRIM", "1") == "1"                 # keep the car's playback delay down by skipping caller pauses
+TRIM_TARGET = float(os.environ.get("AA_CALL_TRIM_TARGET", "0.7"))  # echo delay to aim for (the IM L6 settles at ~620-680 ms)
+TRIM_OVER = float(os.environ.get("AA_CALL_TRIM_OVER", "0.15"))     # trim only when the delay is at least this much above target
+TRIM_KEEP = float(os.environ.get("AA_CALL_TRIM_KEEP", "0.06"))     # always keep this much of each pause, so words keep their ends
+TRIM_QUIET = int(os.environ.get("AA_CALL_TRIM_QUIET", "250"))      # caller sample below this counts as a pause
+TRIM_SETTLE = 6.0                                                  # seconds after a skip before a new delay estimate is trusted
 ECHO_FILE = os.environ.get("AA_CALL_ECHO_FILE", "/var/lib/beagle-aa-bridge/echo.json")   # last measured delay, for the next call
 TONE_FILE ="/run/aa-call-tone"  # if this file exists when a call starts, send a 440 Hz test tone instead of the car mic
 TONE = array.array("h", [int(12000 * math.sin(2 * math.pi * 440 * i / 8000)) for i in range(8000)]).tobytes()   # 1 s, loops cleanly
@@ -151,6 +157,7 @@ class Canceller:
             x = ctypes.c_int(v)
             SPEEX.speex_preprocess_ctl(self.pp, req, ctypes.byref(x))
         self.frames = 0
+        self.dropped = 0                                       # caller samples left out of what the car plays, since this started
         if self.shift:
             self.ref += b"\0" * (self.shift * 2)              # before the call started the caller was silent
 
@@ -165,9 +172,18 @@ class Canceller:
             SPEEX.speex_echo_state_destroy(self.st)
             self.st = self.pp = None
 
-    def process(self, caller, mic):
-        """Caller packet in, mic packet of the same length out."""
-        self.ref += caller
+    def sent_delay(self, measured):
+        """The meter compares the mic with every caller packet. Skipped packets are not played, so everything after them comes back
+        earlier by that much; in the stream the car did play (this canceller's reference) the delay has not changed."""
+        return measured + self.dropped / 8000
+
+    def process(self, caller, mic, sent=True):
+        """Caller packet in, mic packet of the same length out. sent=False: this caller packet was not passed on to the car, so it
+        is no echo source and stays out of the reference. In the stream the car plays, the echo delay then stays the same."""
+        if sent:
+            self.ref += caller
+        else:
+            self.dropped += len(caller) // 2
         self.mic += mic
         F, B = self.FRAME, self.FRAME * 2
         while len(self.mic) >= B:
@@ -369,7 +385,7 @@ class CallAudio:
         if delay is not None:
             prev, self.last_estimate = self.last_estimate, delay
             if prev is not None and abs(prev - delay) <= 0.025:    # two estimates in a row agree: the delay is real, not noise
-                self.measured = delay
+                self.measured, self.measured_at = delay, time.time()
             hold = min(ECHO_HOLD_MAX, max(DUCK_HOLD, delay + ECHO_MARGIN))
             if abs(hold - ducker.hold) > 0.05:
                 self.log("call audio: echo comes back after %.0f ms (match %.2f), mic stays down %.2f s" % (delay * 1000, meter.corr, hold))
@@ -387,6 +403,13 @@ class CallAudio:
         meter = EchoMeter()
         busy = None
         self.measured = self.last_estimate = None
+        self.measured_at = 0.0
+        trim_left = trim_total = quiet_run = trims = 0         # samples
+        trim_on, trim_from, trim_amt = TRIM, None, 0           # the delay before the last trim, and how much it should drop
+        alt = None                                             # during a trim: a canceller that assumes the trim changes nothing
+        e_main = e_alt = 0.0                                   # their recent output loudness: the one with less echo left is used
+        last_skip = time.time() - TRIM_SETTLE                  # the first estimates of the call count
+        mic_levels = []                                        # this side's mic buffer, sampled once a second
         aec = Canceller(saved_delay()) if SPEEX and not tone else None
         ducker = Ducker(depth=AEC_DUCK) if aec else Ducker()
         warm = Ducker()                                        # while the canceller is still learning
@@ -406,10 +429,22 @@ class CallAudio:
                 if not d:
                     break
                 n_in += 1
-                pending += d
-                if len(pending) >= SCO_BATCH:
-                    self.out.sendto(b"A" + bytes(pending), ("127.0.0.1", CALL_TO_BRIDGE))
-                    pending.clear()
+                now = time.time()
+                pk = peak(d)
+                quiet_run = quiet_run + len(d) // 2 if pk < TRIM_QUIET else 0
+                skip = trim_left > 0 and quiet_run > TRIM_KEEP * 8000
+                if skip:                                       # a pause the car does not need to play: its delay shrinks by this much
+                    trim_left -= len(d) // 2
+                    trim_total += len(d) // 2
+                    last_skip = now
+                else:
+                    pending += d
+                    if len(pending) >= SCO_BATCH:
+                        self.out.sendto(b"A" + bytes(pending), ("127.0.0.1", CALL_TO_BRIDGE))
+                        pending.clear()
+                if n_in % 333 == 0:
+                    with self.mic_lock:
+                        mic_levels.append(len(self.mic) // 16)     # ms
                 if tone:
                     m = (TONE + TONE)[tone_pos:tone_pos + len(d)]
                     tone_pos = (tone_pos + len(d)) % len(TONE)
@@ -418,13 +453,48 @@ class CallAudio:
                     if meter.add(d, raw) and meter.count % 50 == 0 and not (busy and busy.is_alive()):
                         busy = threading.Thread(target=self._measure, args=(meter, ducker), daemon=True)   # off the audio path
                         busy.start()
+                    fresh = self.measured is not None and self.measured_at > last_skip + TRIM_SETTLE
+                    if fresh and trim_from is not None and trim_left <= 0:
+                        if self.measured > trim_from - trim_amt / 8000 / 2:    # the delay did not come down with the trim
+                            trim_on = False
+                            self.log("call audio: the delay stayed at %.0f ms after leaving %.0f ms out: it is not the car's playback "
+                                     "buffer, trimming off for this call" % (self.measured * 1000, trim_amt / 8))
+                            if aec and alt:
+                                aec.close()
+                                aec, alt = alt, None                   # the one that assumed exactly that
+                        elif alt:
+                            alt.close()
+                            alt = None
+                        trim_from = None
+                    if fresh and trim_on and trim_left <= 0 and self.measured > TRIM_TARGET + TRIM_OVER:
+                        trim_left = trim_amt = int((self.measured - TRIM_TARGET) * 8000)
+                        trim_from = self.measured
+                        trims += 1
+                        if aec and alt is None:
+                            if not aec.covers(aec.sent_delay(self.measured)):   # line the main one up first: no re-aligning during a trim
+                                self.log("call audio: echo canceller re-aligned to %.0f ms (was %.0f)" % (self.measured * 1000, aec.delay * 1000))
+                                aec.close()
+                                aec = Canceller(self.measured)
+                                warm.hold = min(ECHO_HOLD_MAX, max(DUCK_HOLD, aec.delay + ECHO_MARGIN))
+                            alt = Canceller(self.measured)
+                            alt.frames = int(AEC_WARMUP * 50)          # not the one used while it learns, so no warm-up muting
+                            e_main = e_alt = 0.0
+                        last_skip = now                        # nothing measured before this is trusted for the next decision
+                        self.log("call audio: the car holds %.0f ms more caller audio than needed; leaving that much out of the pauses"
+                                 % (trim_left / 8))
                     if aec:
-                        if self.measured is not None and not aec.covers(self.measured):
+                        if fresh and alt is None and not aec.covers(aec.sent_delay(self.measured)):
                             self.log("call audio: echo canceller re-aligned to %.0f ms (was %.0f)" % (self.measured * 1000, aec.delay * 1000))
                             aec.close()
                             aec = Canceller(self.measured)
                             warm.hold = min(ECHO_HOLD_MAX, max(DUCK_HOLD, aec.delay + ECHO_MARGIN))
-                        m = aec.process(d, raw)
+                        m = aec.process(d, raw, sent=not skip)
+                        if alt:
+                            m2 = alt.process(d, raw)
+                            e_main += (peak(m) - e_main) * 0.01        # ~0.5 s average
+                            e_alt += (peak(m2) - e_alt) * 0.01
+                            if alt.frames > (AEC_WARMUP + 1) * 50 and e_alt < e_main * 0.7:
+                                m = m2
                         if aec.frames < AEC_WARMUP * 50:
                             m = warm.process(peak(d), m, time.time())
                         elif AEC_DUCK < 1:
@@ -445,6 +515,10 @@ class CallAudio:
             self.out.sendto(b"E", ("127.0.0.1", CALL_TO_BRIDGE))
             self.log("call audio: SCO closed after %.0f s (%d packets in, %d out, %d of them empty filler, %d ducked; loudest sample: caller %d, sent to phone %d of 32767, gain %g)"
                      % (time.time() - t0, n_in, n_out, self.fill, ducker.ducked, peak_in, peak_out, MIC_GAIN))
+            if trims or mic_levels:
+                self.log("call audio: left %.0f ms of caller pauses out in %d trim(s)%s; mic buffer here %s ms (min/avg/max)"
+                         % (trim_total / 8, trims, ", %.0f ms still to go" % (trim_left / 8) if trim_left > 0 else "",
+                            "%d/%d/%d" % (min(mic_levels), sum(mic_levels) // len(mic_levels), max(mic_levels)) if mic_levels else "-"))
             self.log("call audio: echo delay %s (best match %.2f), %s"
                      % ("%.0f ms" % (meter.lag * meter.BLOCK / 8) if meter.lag is not None else "not found", meter.corr,
                         "echo canceller, %d frames, aligned to %.0f ms" % (aec.frames, aec.delay * 1000) if aec else
@@ -453,3 +527,5 @@ class CallAudio:
                 save_delay(meter.lag * meter.BLOCK / 8000)
             if aec:
                 aec.close()
+            if alt:
+                alt.close()
