@@ -126,6 +126,10 @@ class Car(boxd.Box):
             if len(pay) > 12 and struct.unpack("<I", pay[8:12])[0] == 3:
                 self.app.car_mic(pay[12:], struct.unpack("<I", pay[:4])[0])
             return
+        if mtype == 0x0C:                                        # keyframe request as its own message type (some hosts)
+            log("<- keyframe request 0x0c")
+            self.app.want_keyframe("car frame 0x0c")
+            return
         log("<- type 0x%x len=%d %s" % (mtype, len(pay), pay[:24].hex()))
 
 
@@ -431,6 +435,7 @@ class App:
         for cmd in self.focus_wait:
             self.send_focus(cmd)
         self.focus_wait = ()
+        self.media_replay()
         await self.restart_video()
 
     # -------------------------------------------------- microphone (phone asks -> car records -> PCM to the phone)
@@ -449,13 +454,28 @@ class App:
             self.mic_on = False
             log("microphone: phone closed it -> car told to stop (cmd 2); %d chunks received" % self.mic_chunks)
 
+    _vrestart = 0.0                                      # time of the last video restart
+    KEYFRAME_GAP = 3.0                                   # seconds between restarts asked for by the car or an overflow: each
+                                                         # one makes the phone's picture fade out and in, and the car repeats its requests
+
     async def restart_video(self):
         s = self.session
         if not s or not s.alive:
             return
+        self._vrestart = time.time()
         await s.video_focus(2)               # NATIVE
         await asyncio.sleep(0.3)
         await s.video_focus(1)               # PROJECTED -> the phone starts a fresh stream (SPS/PPS + IDR)
+
+    def want_keyframe(self, why):
+        """The car needs a fresh keyframe (its Command 12, or video was dropped). Android Auto sends one on its own only about
+        once a minute, so ask the phone for a new stream, at most once every KEYFRAME_GAP seconds. Safe from any thread."""
+        s = self.session
+        if not (s and s.alive and self.car_ready) or time.time() - self._vrestart < self.KEYFRAME_GAP:
+            return
+        self._vrestart = time.time()
+        log("video: new keyframe asked from the phone (%s)" % why)
+        self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.restart_video()))
 
     # -------------------------------------------------- phone -> car
     def on_video(self, ts, data):
@@ -463,6 +483,10 @@ class App:
         types = nal_types(data)
         if not self.car_ready:
             return
+        if self.box.overflow:                                # the car stopped reading and frames were dropped: what follows
+            self.box.overflow = False                        # cannot be decoded until the next keyframe
+            self.synced = False
+            self.want_keyframe("frames were dropped while the car was not reading")
         if 7 in types and 5 not in types:                    # codec config on its own: keep for the IDR that follows
             self.cfg = data
             return
@@ -546,9 +570,13 @@ class App:
         self.box.send(boxd.T_AUDIO, struct.pack("<IfI", dec, 0.0, atype) + pcm)
 
     # -------------------------------------------------- what is playing, phone -> car
-    media_source = ""
+    # The latest state is kept even while the car is not ready, and replayed when the phone is announced (media_replay):
+    # the phone sends track details only on a track change, so details from before the announcement would be lost.
     media_state = None
     media_track = None
+    media_info = {}                                      # every field known so far; each MetaData frame carries all of them,
+                                                         # as the real box's Android Auto frame does (title, app and position together)
+    media_cover = b""                                    # the last cover from the phone
     media_art = 0                                        # size of the last cover sent: the firmware's "same cover" test
     media_on = False                                     # the car was told MEDIA_START
 
@@ -602,36 +630,58 @@ class App:
         else:
             self.focus_wait = tuple(self.focus_wait) + (cmd,)
 
-    def on_media(self, kind, m):
-        """The firmware's mediaPlaybackUpdate and mediaMetadataUpdate. Neither has MediaPlayStatus: playing is told by media_signal."""
-        if not self.box or not self.car_ready:
-            return
-        if kind == "status":
-            if m["state"] == "PLAYING" and 1 not in self._aact:    # "drop invalid playback_state": no media audio is running
-                return
-            if m["state"] != self.media_state:
-                self.media_state = m["state"]
-                self.media_signal(m["state"] == "PLAYING")
-                log("media: %s (%s)" % (m["state"], m["source"]))
-            info = {}
-            if m["source"] is not None and m["source"] != self.media_source:
-                info["MediaAPPName"] = self.media_source = m["source"]
-            if m["position"] is not None:
-                info["MediaSongPlayTime"] = m["position"] * 1000
-            self.media_json(info, True)
-            return
-        info = {k: m[f] for k, f in (("MediaSongName", "title"), ("MediaArtistName", "artist"), ("MediaAlbumName", "album")) if m[f] is not None}
-        if m["duration"] is not None:
-            info["MediaSongDuration"] = m["duration"] * 1000
-        self.media_json(info, False)
-        art = m["art"]
+    def media_reset(self):
+        self.media_track, self.media_state, self.media_info, self.media_cover, self.media_art, self.media_on = None, None, {}, b"", 0, False
+
+    def media_send_cover(self):
+        art = self.media_cover
         if art and len(art) != self.media_art and len(art) <= MEDIA_ART_MAX:
             self.media_art = len(art)
             self.box.send(0x2A, struct.pack("<I", 2) + art, droppable=True)    # always 2, whatever the format; no NUL
-        track = (m["title"], m["artist"], m["album"], m["duration"], len(art))
+
+    def media_replay(self):
+        """After an announcement the car app starts from nothing: tell it again what is playing."""
+        self.media_on, self.media_art = False, 0
+        if self.media_state == "PLAYING" and 1 in self._aact:
+            self.media_signal(True)
+        if self.media_info:
+            self.media_json(self.media_info, False)
+            self.media_send_cover()
+            log("media: what is playing told again to the car (%s)" % (self.media_state or "no state yet"))
+
+    def on_media(self, kind, m):
+        """The firmware's mediaPlaybackUpdate and mediaMetadataUpdate. Neither has MediaPlayStatus: playing is told by media_signal."""
+        ready = bool(self.box and self.car_ready)
+        if kind == "status":
+            if m["state"] == "PLAYING" and 1 not in self._aact:    # "drop invalid playback_state": no media audio is running
+                return
+            if m["source"] is not None:
+                self.media_info["MediaAPPName"] = m["source"]
+            if m["position"] is not None:
+                self.media_info["MediaSongPlayTime"] = m["position"] * 1000
+            if m["state"] != self.media_state:
+                self.media_state = m["state"]
+                if ready:
+                    self.media_signal(m["state"] == "PLAYING")
+                log("media: %s (%s)" % (m["state"], m["source"]))
+            if ready:
+                self.media_json(self.media_info, True)
+            return
+        for k in ("MediaSongName", "MediaArtistName", "MediaAlbumName", "MediaSongDuration"):
+            self.media_info.pop(k, None)                     # a new track: drop the old one's details
+        self.media_info.update({k: m[f] for k, f in (("MediaSongName", "title"), ("MediaArtistName", "artist"), ("MediaAlbumName", "album")) if m[f] is not None})
+        if m["duration"] is not None:
+            self.media_info["MediaSongDuration"] = m["duration"] * 1000
+        if m["art"]:
+            self.media_cover = m["art"]
+        if not ready:
+            return
+        self.media_json(self.media_info, False)
+        self.media_send_cover()
+        track = (m["title"], m["artist"], m["album"], m["duration"], len(m["art"]))
         if track != self.media_track:
             self.media_track = track
-            log("media: track details sent to the car (%d bytes of art)" % len(art))
+            log("media: track details sent to the car (%d bytes of art)" % len(m["art"]))
 
     # -------------------------------------------------- buttons car -> phone
     # box protocol Command value -> Android keycode (steering-wheel / head-unit media keys)
@@ -645,6 +695,9 @@ class App:
             return
         if v in (300, 301):
             self.call_key(v)
+            return
+        if v == 12:                                          # RequestKeyFrame: the car's decoder needs to start over
+            self.want_keyframe("car Command 12")
             return
         key = self.KEYMAP.get(v)
         if v in (201, 202) and time.time() - self._alast < 1.5:
@@ -679,7 +732,7 @@ class App:
         notice_lost_phone(w)
         s = aas.AASession(r, w, on_video=self.on_video, on_audio=self.on_audio, mode=aas.compute_mode(*self.car_size), on_mic=self.on_mic, night=self.want_night(), on_phone_status=self.on_phone_status, on_media=self.on_media, on_focus=self.on_focus)
         self.session = s
-        self.media_track, self.media_state, self.media_source, self.media_art, self.media_on = None, None, "", 0, False
+        self.media_reset()
         self.call_last, self.call_incoming, self.call_number, self.call_name = None, False, "", ""
         self.focus_wait = ()
         log("phone session started (%s), video mode for car display %dx%d: res %d frame %dx%d ui %dx%d" % ((how,) + self.car_size + (s.mode["res"], s.mode["fw"], s.mode["fh"], s.mode["uw"], s.mode["uh"])))

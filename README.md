@@ -95,7 +95,7 @@ To put new code on a Beagle that is already set up, run `sudo scripts/install.sh
 | `AA_SSID`, `AA_KEY` | `WirelessAADongle`, random | AP name / password sent to the phone over Bluetooth (change both together with `hostapd.conf`) |
 | `AA_AP_IFACE` | `wlan2` | Wi-Fi interface running the AP; its MAC is the BSSID the phone is told |
 | `AA_AP_DRIVER` | `rtw88` | kernel driver of the AP adapter (used by `aa-mkap.sh` / `aa-iwd.sh`) |
-| `AA_RES` | follow the car | force an AA video size: 1=800x480, 2=1280x720, 3=1920x1080, 5/6/7 = portrait |
+| `AA_RES` | follow the car | force an AA video size: 1=800x480, 2=1280x720, 3=1920x1080, 6/7 = portrait 720x1280 / 1080x1920 |
 | `AA_DPI` | 160 | density the phone lays its UI out for |
 | `AA_NIGHT` | `auto` | day/night theme sent to the phone: `auto` (the car's own report if it sends one, otherwise by clock), or fixed `day` / `night` |
 | `AA_NIGHT_FROM`, `AA_NIGHT_TO` | `18`, `7` | hours (local time) when night starts and ends in `auto` mode |

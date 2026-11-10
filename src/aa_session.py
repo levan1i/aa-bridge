@@ -65,9 +65,12 @@ CALLS = os.environ.get("AA_CALLS", "0") == "1"             # the car can really 
 CALL_STATES = {0: "UNKNOWN", 1: "IN_CALL", 2: "ON_HOLD", 3: "INACTIVE", 4: "INCOMING", 5: "CONFERENCED", 6: "MUTED"}
 
 # Video mode offered to the phone is derived from the car's Open request (see compute_mode); fps is fixed at 30.
-VIDEO_FPS = 1                                              # 1 = 30 fps
+# Enum values as the Android Auto app and the real box firmware use them. aasdk's .proto (which gen/ is built from) has
+# these two enums wrong: it lists 30 fps as 1, and its portrait sizes start at 5, which is really 3840x2160.
+VIDEO_FPS = int(os.environ.get("AA_FPS_ENUM", "2"))        # 2 = 30 fps (1 = 60 fps); the firmware sends 2 for a 30 fps car
 TIERS = {1: (800, 480), 2: (1280, 720), 3: (1920, 1080),   # AA video resolutions: 480p, 720p, 1080p
-         5: (720, 1280), 6: (1080, 1920), 7: (1440, 2560)}  # portrait ones: 720p_p, 1080p_p, 1440p_p
+         6: (720, 1280), 7: (1080, 1920)}                   # portrait ones: 720p_p, 1080p_p (4/5 are 1440p/2160p landscape; 8 =
+                                                            # 1440p_p is not in aasdk's enum, and Android Auto refuses it wirelessly)
 DPI = int(os.environ.get("AA_DPI", "160"))
 
 
@@ -76,10 +79,10 @@ def compute_mode(w, h):
     The car's w x h area is the top-left part of that frame; the remainder is excluded through margins and display
     insets, so the phone draws its UI only in the area the car shows."""
     forced = os.environ.get("AA_RES", "")
-    if forced in ("1", "2", "3", "5", "6", "7"):
+    if forced in ("1", "2", "3", "6", "7"):
         res = int(forced)
     elif h > w:                                              # portrait display
-        res = 5 if w <= 720 else 6 if w <= 1080 else 7
+        res = 6 if w <= 720 else 7
     else:
         res = 1 if w <= 800 else 2 if w <= 1280 else 3
     fw, fh = TIERS[res]

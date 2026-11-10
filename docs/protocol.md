@@ -62,10 +62,17 @@ The head unit offers the media info channel (descriptor field 9, no settings). T
 1 state, 2 PLAYING / 1 STOPPED / 3 PAUSED; 2 app name; 3 seconds) about once a second, and MediaPlaybackMetadata (0x8003: 1 title,
 2 artist, 3 album, 4 art, 6 duration in seconds) on a track change. These become box message 0x2A, encrypted as a real box sends it, `<I subtype>` +
 content, and the fields follow the firmware's `mediaPlaybackUpdate` and `mediaMetadataUpdate` (`ARMAndroidAuto`). Subtype 1 is JSON + NUL.
-Each status gives `MediaSongPlayTime` (ms), plus `MediaAPPName` when the app changes. Each metadata message gives `MediaSongName`,
-`MediaArtistName`, `MediaAlbumName` and `MediaSongDuration` (ms), only those the phone sent. `MediaPlayStatus` is CarPlay only. Subtype 2
-is the cover, raw with no NUL, whatever its format, sent when its size changes. Playing is told by audio commands: MEDIA_START (10) or
-MEDIA_STOP (11) when the state changes, and a PLAYING status is dropped while no media audio runs. The stock AutoKit does not draw any of
-this: it passes it to apps bound to `IMusicInfoChangeListener` and `ICallInfoChangeListener`. `AA_MEDIA_INFO=0` stops offering the channel.
+The JSON fields are `MediaSongName`, `MediaArtistName`, `MediaAlbumName`, `MediaSongDuration` (ms), `MediaAPPName` and
+`MediaSongPlayTime` (ms); every frame carries all the fields known so far, as in a capture of a real box in Android Auto mode,
+so a host that replaces its state on each frame does not lose the title on the next position update. `MediaPlayStatus` is
+CarPlay only. Subtype 2 is the cover, raw with no NUL, whatever its format, sent when its size changes. Playing is told by audio
+commands: MEDIA_START (10) or MEDIA_STOP (11) when the state changes, and a PLAYING status is dropped while no media audio runs.
+The phone sends track details only on a track change, so the bridge keeps the latest state and sends it again each time the
+phone is announced to the car. The Android AutoKit app does not draw any of this: it passes it to apps bound to
+`IMusicInfoChangeListener` and `ICallInfoChangeListener`. `AA_MEDIA_INFO=0` stops offering the channel.
+
+The IM L6 does not run that app: its own Linux projection service (`fusion_projection_service`, a Carlinkit host SDK that logs
+as `riddleSDKCfg`, build 2024.09.13.0957) speaks the same protocol. Its log (fetched with `tools/carpoke.py log`) shows every
+MetaData frame received and processed, yet its media widget shows "No content"; how it hands the data to its own UI is unknown.
 A real box in the car sent these encrypted, while the same box on `tools/fakecar.py` sent none; the reason is not known. Video on the
 test car was 1280x720, H.264 Baseline, for an Open of 1920x720.
