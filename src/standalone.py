@@ -844,7 +844,7 @@ async def amain(a):
             if data:
                 box.feed(data)
     threading.Thread(target=reader, daemon=True).start()
-    log("standalone up: car side emulating 1314:1521; phone side connects to the phone's head unit server")
+    log("standalone up on USB controller %s: car side emulating 1314:1521; phone side connects to the phone's head unit server" % a.udc)
     if TEST:
         class _Test(asyncio.DatagramProtocol):
             def datagram_received(self, data, addr):
@@ -857,7 +857,7 @@ async def amain(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--udc", default="31000000.usb")
+    ap.add_argument("--udc", default=boxd.default_udc(), help="USB device controller (ls /sys/class/udc)")
     ap.add_argument("--ref", default=os.path.join(ROOT, "data", "session_ref.json"))
     ap.add_argument("--phone", default="", help="phone IP (default: newest DHCP lease on the AP)")
     a = ap.parse_args()

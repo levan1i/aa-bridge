@@ -43,9 +43,9 @@ project built from the public aasdk / open-android-auto work plus captures of a 
 
 ## Hardware
 
-**Everything here was developed and tested on a BeagleY-AI only.** The design is not tied to it: any single-board computer
-with the capabilities below should be able to run the bridge, but no other board has been tried, so expect to adapt
-board-specific settings (USB controller name, Wi-Fi interface and driver, power). See [docs/boards.md](docs/boards.md).
+Developed on a **BeagleY-AI**, and also tested in the car on a **Raspberry Pi 4 Model B** with nothing added (on-board
+Wi-Fi and Bluetooth, USB-C to the car). Other single-board computers with the capabilities below should work too, but have
+not been tried; expect to adapt board-specific settings (Wi-Fi interface and driver, power). See [docs/boards.md](docs/boards.md).
 
 Required capabilities:
 
@@ -53,7 +53,7 @@ Required capabilities:
 * Wi-Fi with **5 GHz and AP mode** (for 1080p), plus classic Bluetooth (BR/EDR, HFP), on board or via USB adapters
 * a stable 5 V supply within what the car's USB port can deliver
 
-What was used on the prototype:
+What was used on the BeagleY-AI prototype:
 
 
 | Part | Notes |
@@ -73,14 +73,22 @@ git clone <this repo> && cd beagle-aa-bridge
 sudo scripts/install.sh --iface wlan2 --channel 36 --country GE
 ```
 
+On a Raspberry Pi 4B, enable USB device mode first, then use its on-board Wi-Fi (details in [docs/boards.md](docs/boards.md#raspberry-pi-4b)):
+
+```bash
+sudo scripts/install.sh --iface wlan0 --driver brcmfmac --bt-name "Pi Auto" --ap-in-car-only
+```
+
 The script installs the packages, generates `gen/` (protobufs) and `certs/` from the aasdk project
 (`scripts/fetch-assets.sh`; nothing from aasdk is committed here), creates `/etc/beagle-aa-bridge/env` with a **random
 Wi-Fi password**, renders the hostapd/dnsmasq config and enables the services. It prints the SSID and password at the end.
 
-Then: pair the phone with the Bluetooth device **"Beagle Auto"** once, plug the Beagle into the car, open the car app.
+Then: pair the phone with the Bluetooth device **"Beagle Auto"** (or the `--bt-name` you chose) once, plug the board into
+the car, open the car app.
 The phone shows the Android Auto prompt over Bluetooth and joins the Beagle's Wi-Fi by itself.
 
-Services: `aa-hostapd`, `aa-dnsmasq` (the AP), `aa-bt-agent` + `aa-bt` (Bluetooth hand-off), `standalone` (the bridge).
+Services: `aa-hostapd`, `aa-dnsmasq` (the AP), `aa-bt-agent` + `aa-bt` (Bluetooth hand-off), `standalone` (the bridge), and
+with `--ap-in-car-only` `aa-carmode`, which starts the AP once the car is on USB.
 Logs: `/var/log/standalone.log`, `/var/log/aa_bt.log`.
 
 To put new code on a Beagle that is already set up, run `sudo scripts/install.sh --update` from a checkout. It copies `src/`,
@@ -94,7 +102,9 @@ To put new code on a Beagle that is already set up, run `sudo scripts/install.sh
 |---|---|---|
 | `AA_SSID`, `AA_KEY` | `WirelessAADongle`, random | AP name / password sent to the phone over Bluetooth (change both together with `hostapd.conf`) |
 | `AA_AP_IFACE` | `wlan2` | Wi-Fi interface running the AP; its MAC is the BSSID the phone is told |
-| `AA_AP_DRIVER` | `rtw88` | kernel driver of the AP adapter (used by `aa-mkap.sh` / `aa-iwd.sh`) |
+| `AA_AP_DRIVER` | `rtw88` | kernel driver of the AP adapter (used by `aa-mkap.sh` / `aa-iwd.sh`); `brcmfmac` on a Raspberry Pi |
+| `AA_ALIAS` | `Beagle Auto` | Bluetooth name the phone pairs with |
+| `AA_UDC` | the only one | USB device controller facing the car (`ls /sys/class/udc`); needed only if the board has several |
 | `AA_RES` | follow the car | force an AA video size: 1=800x480, 2=1280x720, 3=1920x1080, 6/7 = portrait 720x1280 / 1080x1920 |
 | `AA_DPI` | 160 | density the phone lays its UI out for |
 | `AA_NIGHT` | `auto` | day/night theme sent to the phone: `auto` (the car's own report if it sends one, otherwise by clock), or fixed `day` / `night` |

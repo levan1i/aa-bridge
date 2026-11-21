@@ -1,0 +1,15 @@
+# Installed by `install.sh --ap-in-car-only`: aa-hostapd/aa-dnsmasq are then not started at boot but by this service,
+# once the car is on the USB port (scripts/aa-carmode.sh).
+[Unit]
+Description=Start the Android Auto access point when the car is on the USB port
+After=standalone.service NetworkManager.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/beagle-aa-bridge/env
+ExecStart=/usr/local/sbin/aa-carmode.sh
+StandardOutput=append:/var/log/aa_carmode.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

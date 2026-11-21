@@ -64,6 +64,17 @@ def ffs_blobs():
     return descs, strs
 
 
+def default_udc():
+    """AA_UDC if set, else the board's only USB device controller, else the BeagleY-AI's."""
+    if os.environ.get("AA_UDC"):
+        return os.environ["AA_UDC"]
+    try:
+        udcs = sorted(os.listdir("/sys/class/udc"))
+    except OSError:
+        udcs = []
+    return udcs[0] if len(udcs) == 1 else "31000000.usb"
+
+
 def setup_gadget(udc):
     if not os.path.isdir("/sys/kernel/config/usb_gadget"):
         sh("modprobe", "libcomposite")
@@ -326,7 +337,7 @@ def ep0_events(ep0, box):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--udc", default="31000000.usb")
+    ap.add_argument("--udc", default=default_udc(), help="USB device controller (ls /sys/class/udc)")
     ap.add_argument("--ref", default="session_ref.json")
     ap.add_argument("--video", default="")
     ap.add_argument("--vsize", default="", help="WxH written in the video header (default: the size the car asked for)")
