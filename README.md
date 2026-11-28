@@ -114,6 +114,8 @@ To put new code on a Beagle that is already set up, run `sudo scripts/install.sh
 | `AA_BT_RECONNECT` | `1` | while the car is on with no phone session, call the paired phones over Bluetooth so Android Auto starts again |
 | `AA_USB_GAP` | `10` | seconds the service stays off USB after a restart; with a shorter gap the car keeps an empty page in front of the video |
 | `AA_FOCUS`, `AA_CALL_ALERT` | `1`, `1` | send the car the phone's focus changes (Commands 502-507), and audio commands 12/13 around ringing |
+| `AA_NAV_FOCUS` | `1` | `0` leaves out the navigation focus Commands 506/507 (on test: the L6's screen went blank some minutes after a 507, twice) |
+| `AA_CARLOG_EVERY` | `0` | seconds between pulls of the car app's own log (it keeps about 2 hours); kept gzipped in `AA_CARLOG_DIR` (`/var/log/aa-carlog`), newest `AA_CARLOG_KEEP` (`8`) |
 | `AA_PHONE_ID` | `1` | tell the car the real Bluetooth address, name and model of the connected phone, as a real dongle does; `0` sends the placeholders from `data/session_ref.json` |
 | `AA_TEST` | `0` | accept single test frames from `tools/carpoke.py` (local UDP 5293) and keep files the car sends in `/tmp/car-file-*.bin` |
 | `AA_TZ` | system time zone | time zone for the clock-based day/night, e.g. `Asia/Tbilisi` |

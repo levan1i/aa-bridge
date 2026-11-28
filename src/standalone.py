@@ -9,7 +9,7 @@
 * video: AA H.264 -> Carlinkit video messages; audio: AA PCM -> Carlinkit audio messages; touch: car -> AA input.
 Run as root on the Beagle. Phone: Android Auto 'Start head unit server' (until the Bluetooth start-up works again).
 """
-import argparse, array, asyncio, json, os, socket, struct, sys, threading, time
+import argparse, array, asyncio, gzip, json, os, socket, struct, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -53,6 +53,11 @@ FOCUS = os.environ.get("AA_FOCUS", "1") == "1"               # tell the car abou
 CALL_ALERT = os.environ.get("AA_CALL_ALERT", "1") == "1"     # audio commands 12/13 around the ringing
 AUDIO_FOCUS_CMD = {1: 502, 2: 503, 3: 504, 4: 505}           # the firmware's onAudioFocusChanned: request, transient, duck, release
 NAV_FOCUS_CMD = {2: 506, 1: 507}                             # onNaviFocusChanned: request, release
+NAV_FOCUS = os.environ.get("AA_NAV_FOCUS", "1") == "1"       # 0: leave out 506/507 (suspected in the car's screen going blank)
+CARLOG_EVERY = float(os.environ.get("AA_CARLOG_EVERY", "0"))  # seconds between pulls of the car app's own log; 0 = never
+CARLOG_DIR = os.environ.get("AA_CARLOG_DIR", "/var/log/aa-carlog")
+CARLOG_KEEP = int(os.environ.get("AA_CARLOG_KEEP", "8"))     # the car keeps about 2 hours (10 MB); this many pulls are kept, gzipped
+T_LOG = 0xA1                                                 # box -> car: send me your log; it answers with SendFile /tmp/app.log
 CONNECTING = os.environ.get("AA_CONNECTING", "1") == "1"     # show a still picture while no phone is connected
 CALL_STATUS = {"IN_CALL": 4, "ON_HOLD": 5, "INCOMING": 2, "CONFERENCED": 4, "MUTED": 3}   # the firmware's table; anything else is 0
 CALL_INFO = os.environ.get("AA_CALL_INFO", "1") == "1"   # send the car the caller details message (type 42, subtype 100)
@@ -109,7 +114,9 @@ class Car(boxd.Box):
             return
         if mtype in (T_FILE, T_BOXSET, T_APPINFO):
             log("<-", {T_FILE: "SendFile", T_BOXSET: "BoxSettings", T_APPINFO: "AppInfo"}[mtype], pay[:700].decode(errors="replace").replace("\n", " ").replace("\t", ""))
-            if mtype == T_FILE and TEST:
+            if mtype == T_FILE and b"/tmp/app.log" in pay[:64]:
+                self.app.carlog_save(pay)
+            elif mtype == T_FILE and TEST:
                 self.app.test_keep_file(pay)
             if mtype == T_FILE and b"/tmp/night_mode" in pay and len(pay) >= 4:
                 self.app.car_night_file(struct.unpack("<I", pay[-4:])[0])      # 0 day, 1 night, 2 = the box decides
@@ -601,6 +608,33 @@ class App:
             self.box.send(mtype, data[5:], plain=bool(plain), droppable=False)
         log("test frame: type 0x%x, %d bytes: %s" % (mtype, len(data) - 5, data[5:80]))
 
+    async def carlog_loop(self):
+        """Ask the car app for its log soon after start and then every CARLOG_EVERY seconds. The car keeps only about the last
+        2 hours, so regular pulls keep the moments before a fault (the screen going blank) for later."""
+        await asyncio.sleep(90)
+        while True:
+            if self.box and self.car_is_open:
+                self.box.send(T_LOG, b"", droppable=False)
+                log("car log: asked the car for its log")
+            await asyncio.sleep(CARLOG_EVERY)
+
+    def carlog_save(self, pay):
+        """SendFile /tmp/app.log from the car (about 10 MB): gzip it into CARLOG_DIR in the background, keep the newest CARLOG_KEEP."""
+        def work():
+            try:
+                os.makedirs(CARLOG_DIR, exist_ok=True)
+                path = os.path.join(CARLOG_DIR, time.strftime("app-%Y%m%d-%H%M%S.log.gz"))
+                with gzip.open(path + ".part", "wb", compresslevel=6) as f:
+                    f.write(pay)
+                os.rename(path + ".part", path)
+                old = sorted(n for n in os.listdir(CARLOG_DIR) if n.startswith("app-") and n.endswith(".log.gz"))
+                for n in old[:-CARLOG_KEEP] if CARLOG_KEEP > 0 else []:
+                    os.remove(os.path.join(CARLOG_DIR, n))
+                log("car log: %d bytes kept as %s" % (len(pay), path))
+            except OSError as e:
+                log("car log: could not keep it: %r" % e)
+        threading.Thread(target=work, daemon=True).start()
+
     def test_keep_file(self, pay):
         self.test_files += 1
         path = "/tmp/car-file-%d.bin" % self.test_files
@@ -624,6 +658,9 @@ class App:
         """The phone asked for audio or navigation focus: Commands 502-507, as the firmware does."""
         cmd = (AUDIO_FOCUS_CMD if kind == "audio" else NAV_FOCUS_CMD).get(value)
         if not FOCUS or not cmd:
+            return
+        if kind != "audio" and not NAV_FOCUS:
+            log("focus: Command %d not sent (AA_NAV_FOCUS=0)" % cmd)
             return
         if self.box and self.car_ready:
             self.send_focus(cmd)
@@ -852,6 +889,9 @@ async def amain(a):
                     app.test_frame(data)
         await loop.create_datagram_endpoint(_Test, local_addr=("127.0.0.1", TEST_PORT))
         log("test frames: listening on UDP %d" % TEST_PORT)
+    if CARLOG_EVERY > 0:
+        asyncio.ensure_future(app.carlog_loop())
+        log("car log: pulled every %g s into %s" % (CARLOG_EVERY, CARLOG_DIR))
     await app.phone_loop()
 
 
