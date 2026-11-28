@@ -184,11 +184,11 @@ def additional_video_config(insets):
     avc = bytes([(1 << 3) | 2]) + _varint(len(ins)) + ins
     return bytes([(11 << 3) | 2]) + _varint(len(avc)) + avc
 
-T0 = time.time()
+T0 = time.monotonic()
 
 
 def log(*a):
-    print("%7.2f" % (time.time() - T0), *a, flush=True)
+    print("%7.2f" % (time.monotonic() - T0), *a, flush=True)
 
 
 def bt_address():
@@ -219,7 +219,7 @@ class AASession:
         self.sessions = {}                         # channel -> AV session id
         self.stats = {"video": 0, "video_bytes": 0, "audio": 0, "touch": 0}
         self.alive = True
-        self._last_stats = time.time()
+        self._last_stats = time.monotonic()
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -631,8 +631,8 @@ class AASession:
                 self.stats["audio"] += 1
                 if self.on_audio:
                     self.on_audio(ch, ts, data)
-            if time.time() - self._last_stats > 5:
-                self._last_stats = time.time()
+            if time.monotonic() - self._last_stats > 5:
+                self._last_stats = time.monotonic()
                 log("stats", self.stats)
         else:
             log("<- %s msg 0x%04x (%d bytes) unhandled" % (name, mid, len(body)))

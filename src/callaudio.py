@@ -385,7 +385,7 @@ class CallAudio:
         if delay is not None:
             prev, self.last_estimate = self.last_estimate, delay
             if prev is not None and abs(prev - delay) <= 0.025:    # two estimates in a row agree: the delay is real, not noise
-                self.measured, self.measured_at = delay, time.time()
+                self.measured, self.measured_at = delay, time.monotonic()
             hold = min(ECHO_HOLD_MAX, max(DUCK_HOLD, delay + ECHO_MARGIN))
             if abs(hold - ducker.hold) > 0.05:
                 self.log("call audio: echo comes back after %.0f ms (match %.2f), mic stays down %.2f s" % (delay * 1000, meter.corr, hold))
@@ -408,7 +408,7 @@ class CallAudio:
         trim_on, trim_from, trim_amt = TRIM, None, 0           # the delay before the last trim, and how much it should drop
         alt = None                                             # during a trim: a canceller that assumes the trim changes nothing
         e_main = e_alt = 0.0                                   # their recent output loudness: the one with less echo left is used
-        last_skip = time.time() - TRIM_SETTLE                  # the first estimates of the call count
+        last_skip = time.monotonic() - TRIM_SETTLE                  # the first estimates of the call count
         mic_levels = []                                        # this side's mic buffer, sampled once a second
         aec = Canceller(saved_delay()) if SPEEX and not tone else None
         ducker = Ducker(depth=AEC_DUCK) if aec else Ducker()
@@ -422,14 +422,14 @@ class CallAudio:
         else:
             self.log("call audio: no echo canceller (%s), turning the mic down while the caller talks"
                      % ("AA_CALL_AEC=0" if not AEC else "libspeexdsp1 not installed"))
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             while True:
                 d = conn.recv(1024)
                 if not d:
                     break
                 n_in += 1
-                now = time.time()
+                now = time.monotonic()
                 pk = peak(d)
                 quiet_run = quiet_run + len(d) // 2 if pk < TRIM_QUIET else 0
                 skip = trim_left > 0 and quiet_run > TRIM_KEEP * 8000
@@ -496,11 +496,11 @@ class CallAudio:
                             if alt.frames > (AEC_WARMUP + 1) * 50 and e_alt < e_main * 0.7:
                                 m = m2
                         if aec.frames < AEC_WARMUP * 50:
-                            m = warm.process(peak(d), m, time.time())
+                            m = warm.process(peak(d), m, time.monotonic())
                         elif AEC_DUCK < 1:
-                            m = ducker.process(peak(d), m, time.time())
+                            m = ducker.process(peak(d), m, time.monotonic())
                     else:
-                        m = ducker.process(peak(d), raw, time.time())
+                        m = ducker.process(peak(d), raw, time.monotonic())
                 conn.send(m)
                 n_out += 1
                 peak_in, peak_out = max(peak_in, peak(d)), max(peak_out, peak(m))
@@ -514,7 +514,7 @@ class CallAudio:
                 pass
             self.out.sendto(b"E", ("127.0.0.1", CALL_TO_BRIDGE))
             self.log("call audio: SCO closed after %.0f s (%d packets in, %d out, %d of them empty filler, %d ducked; loudest sample: caller %d, sent to phone %d of 32767, gain %g)"
-                     % (time.time() - t0, n_in, n_out, self.fill, ducker.ducked, peak_in, peak_out, MIC_GAIN))
+                     % (time.monotonic() - t0, n_in, n_out, self.fill, ducker.ducked, peak_in, peak_out, MIC_GAIN))
             if trims or mic_levels:
                 self.log("call audio: left %.0f ms of caller pauses out in %d trim(s)%s; mic buffer here %s ms (min/avg/max)"
                          % (trim_total / 8, trims, ", %.0f ms still to go" % (trim_left / 8) if trim_left > 0 else "",

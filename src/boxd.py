@@ -21,11 +21,11 @@ T_OPEN, T_PLUGGED, T_PHASE, T_VIDEO, T_AUDIO, T_CMD = 1, 2, 3, 6, 7, 8
 T_BOXSET, T_FILE, T_HB, T_VER, T_CRYPT, T_APPINFO = 0x19, 0x99, 0xAA, 0xCC, 0xF0, 0xA0
 MAX_FRAME = 64 << 20             # the car's log (SendFile, after Command 161) passed 8 MB within minutes
 
-T0 = time.time()
+T0 = time.monotonic()
 
 
 def log(*a):
-    print("%7.2f" % (time.time() - T0), *a, flush=True)
+    print("%7.2f" % (time.monotonic() - T0), *a, flush=True)
 
 
 def crypt_cfb(nonce, data, enc):
@@ -168,7 +168,7 @@ class Box:
         self.buf = b""
         self.last_open = None
         self.session = 0              # bumps on every new Open so old demo threads stop
-        self.last_hb = time.time()
+        self.last_hb = time.monotonic()
         self.hb_count = 0
 
     # -- sending
@@ -195,7 +195,7 @@ class Box:
                 os.write(self.ep_in, hdr)
                 if payload:
                     os.write(self.ep_in, payload)
-                self.last_tx_ok = time.time()
+                self.last_tx_ok = time.monotonic()
             except OSError:
                 pass                              # host gone / reset: drop
 
@@ -217,7 +217,7 @@ class Box:
 
     def handle(self, mtype, pay):
         if mtype == T_HB:
-            now = time.time()
+            now = time.monotonic()
             if now - self.last_hb > 3.5:
                 log("heartbeat gap %.1f s" % (now - self.last_hb))
             self.last_hb = now; self.hb_count += 1
@@ -277,10 +277,10 @@ class Box:
 
     def demo_phone(self, sess):
         """Pretend a phone connected, then stream the looping test video."""
-        t0 = time.time()
+        t0 = time.monotonic()
         for m in self.ref:
             if m["dir"] == "box" and 2.3 < m["t"] < 3.8:
-                d = t0 + (m["t"] - 2.3) * 0.5 + 0.5 - time.time()
+                d = t0 + (m["t"] - 2.3) * 0.5 + 0.5 - time.monotonic()
                 if d > 0:
                     time.sleep(d)
                 if sess != self.session:
@@ -290,7 +290,7 @@ class Box:
             return
         log("demo: streaming %d access units" % len(self.video))
         self.want_key = True
-        i, nxt = 0, time.time()
+        i, nxt = 0, time.monotonic()
         while sess == self.session:
             key, au = self.video[i % len(self.video)]
             vw, vh = getattr(self, "vsize", (self.width, self.height))
@@ -301,11 +301,11 @@ class Box:
                 return
             i += 1
             nxt += 1.0 / max(self.fps, 1)
-            d = nxt - time.time()
+            d = nxt - time.monotonic()
             if d > 0:
                 time.sleep(d)
             else:
-                nxt = time.time()
+                nxt = time.monotonic()
 
 
 def ep0_events(ep0, box):

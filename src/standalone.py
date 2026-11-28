@@ -184,7 +184,7 @@ class App:
     call_name = ""
 
     def call_audio_cmd(self, *cmds):
-        self._alast = time.time()                            # the car answers these with its own play/pause too
+        self._alast = time.monotonic()                            # the car answers these with its own play/pause too
         for c in cmds:
             self.box.send(T_AUDIO, struct.pack("<IfI", CALL_PLAY_DEC, 0.0, 1) + bytes([c]), droppable=False)
 
@@ -469,7 +469,7 @@ class App:
         s = self.session
         if not s or not s.alive:
             return
-        self._vrestart = time.time()
+        self._vrestart = time.monotonic()
         await s.video_focus(2)               # NATIVE
         await asyncio.sleep(0.3)
         await s.video_focus(1)               # PROJECTED -> the phone starts a fresh stream (SPS/PPS + IDR)
@@ -478,9 +478,9 @@ class App:
         """The car needs a fresh keyframe (its Command 12, or video was dropped). Android Auto sends one on its own only about
         once a minute, so ask the phone for a new stream, at most once every KEYFRAME_GAP seconds. Safe from any thread."""
         s = self.session
-        if not (s and s.alive and self.car_ready) or time.time() - self._vrestart < self.KEYFRAME_GAP:
+        if not (s and s.alive and self.car_ready) or time.monotonic() - self._vrestart < self.KEYFRAME_GAP:
             return
-        self._vrestart = time.time()
+        self._vrestart = time.monotonic()
         log("video: new keyframe asked from the phone (%s)" % why)
         self.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self.restart_video()))
 
@@ -512,7 +512,7 @@ class App:
     _aon = {}          # audio_type -> time of last PCM; a stream is "on" once its start command was sent
 
     def _acmd(self, atype, dec, cmds):
-        self._alast = time.time()
+        self._alast = time.monotonic()
         for c in cmds:                                       # 12-byte header + 1 command byte (as the real dongle sends)
             self.box.send(boxd.T_AUDIO, struct.pack("<IfI", dec, 0.0, atype) + bytes([c]), droppable=False)
         log("audio start commands", atype, cmds)
@@ -550,7 +550,7 @@ class App:
             if atype == 1:
                 self.media_signal(False)
             cmds = self._astop[atype][0]
-            self._alast = time.time()
+            self._alast = time.monotonic()
             for c in cmds:
                 self.box.send(boxd.T_AUDIO, struct.pack("<IfI", dec, 0.0, atype) + bytes([c]), droppable=False)
             log("audio stop commands", atype, cmds)
@@ -558,7 +558,7 @@ class App:
     async def audio_watchdog(self):
         while True:
             await asyncio.sleep(0.25)
-            now = time.time()
+            now = time.monotonic()
             for atype in list(self._aact):
                 if now - self._aon.get(atype, 0) > self._astop[atype][1]:
                     self.audio_stop(atype)
@@ -567,7 +567,7 @@ class App:
         if not self.car_ready:
             return
         atype, dec = (1, 4) if ch == aas.CH_MEDIA else (2, 5)
-        now = time.time()
+        now = time.monotonic()
         if now - self._aon.get(atype, 0) > 1.5:
             if atype == 1:
                 self.media_signal(True)
@@ -591,7 +591,7 @@ class App:
         """MEDIA_START / MEDIA_STOP. Unlike OUTPUT_START/STOP these follow the playback state, so a pause is told at once."""
         if on != self.media_on and self.box and self.car_is_open:
             self.media_on = on
-            self._alast = time.time()                        # the car answers these with its own play/pause too
+            self._alast = time.monotonic()                        # the car answers these with its own play/pause too
             self.box.send(boxd.T_AUDIO, struct.pack("<IfI", 4, 0.0, 1) + bytes([10 if on else 11]), droppable=False)
 
     def media_json(self, info, droppable):
@@ -646,7 +646,7 @@ class App:
     focus_last = (None, 0.0)
 
     def send_focus(self, cmd):
-        now = time.time()
+        now = time.monotonic()
         if cmd == self.focus_last[0] and now - self.focus_last[1] < 1:     # a call's 503 and the phone's own request for it
             return
         self.focus_last = (cmd, now)
@@ -737,7 +737,7 @@ class App:
             self.want_keyframe("car Command 12")
             return
         key = self.KEYMAP.get(v)
-        if v in (201, 202) and time.time() - self._alast < 1.5:
+        if v in (201, 202) and time.monotonic() - self._alast < 1.5:
             log("car play/pause %d right after an audio command: the car's own auto-resume, not forwarded" % v)
             return
         s = self.session

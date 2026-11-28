@@ -40,11 +40,11 @@ def _ap_bssid():
 BSSID = _ap_bssid()
 ALIAS = os.environ.get("AA_ALIAS", "Beagle Auto")
 
-T0 = time.time()
+T0 = time.monotonic()
 
 
 def log(*a):
-    print("%7.2f" % (time.time() - T0), *a, flush=True)
+    print("%7.2f" % (time.monotonic() - T0), *a, flush=True)
 
 
 AA_RECORD = """<?xml version="1.0" encoding="UTF-8" ?>
@@ -127,7 +127,7 @@ def handshake(sock, who):
 
 
 HELD = []     # sockets we must keep open (HFP/HSP)
-LAST_AA = 0.0  # when the phone last opened the Android Auto Bluetooth link
+LAST_AA = -1e9 # when the phone last opened the Android Auto Bluetooth link
 CALLS = None  # call audio relay (SCO <-> bridge), only when AA_CALLS=1
 
 
@@ -154,7 +154,7 @@ class Profile(ServiceInterface):
         log("NewConnection", self.pname, device)
         sock = socket.socket(fileno=fd)
         if self.kind == "aa":
-            LAST_AA = time.time()
+            LAST_AA = time.monotonic()
             asyncio.ensure_future(note_phone(device))
             threading.Thread(target=handshake, args=(sock, self.pname), daemon=True).start()
         else:
@@ -273,10 +273,10 @@ async def reconnect_loop(bus):
     """While the car is on with no phone session, keep asking the paired phones to connect, less often as time goes on."""
     idle = wake = 0.0
     wait = 20
-    started, hs_wake = time.time(), 0.0
+    started, hs_wake = time.monotonic(), 0.0
     while True:
         await asyncio.sleep(3)
-        now = time.time()
+        now = time.monotonic()
         busy = CALLS is not None and CALLS.active
         if (CALLS is not None and CALLS.rfcomm is None and not busy and phone_session_up()
                 and now - started > 20 and now - LAST_AA > 20 and now > hs_wake):
