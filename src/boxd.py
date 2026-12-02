@@ -19,6 +19,7 @@ BASEKEY = b"SkBRDy3gmrw1ieH0"
 MAGIC_PLAIN, MAGIC_ENC = 0x55AA55AA, 0x55BB55BB
 T_OPEN, T_PLUGGED, T_PHASE, T_VIDEO, T_AUDIO, T_CMD = 1, 2, 3, 6, 7, 8
 T_BOXSET, T_FILE, T_HB, T_VER, T_CRYPT, T_APPINFO = 0x19, 0x99, 0xAA, 0xCC, 0xF0, 0xA0
+HOST_GONE = (errno.ESHUTDOWN, errno.ENODEV, errno.EAGAIN, errno.ECONNRESET)   # endpoint gone: the car unplugged, rebooted or reset USB
 MAX_FRAME = 64 << 20             # the car's log (SendFile, after Command 161) passed 8 MB within minutes
 
 T0 = time.monotonic()
@@ -202,7 +203,7 @@ class Box:
                     os.write(self.ep_in, piece)
                     break
                 except OSError as e:
-                    if attempt == 3 or e.errno in (errno.ESHUTDOWN, errno.ENODEV):
+                    if attempt == 3 or e.errno in HOST_GONE:
                         raise
                     time.sleep(0.05)
 
@@ -215,7 +216,7 @@ class Box:
                     self.write_all(payload)
                 self.last_tx_ok = time.monotonic()
             except OSError as e:
-                if payload and e.errno not in (errno.ESHUTDOWN, errno.ENODEV):
+                if payload and e.errno not in HOST_GONE:
                     log("!! USB write failed in a payload (%r): the car has lost the framing" % e)
                     self.tx_broken = True
                 # otherwise the host is gone or reset: drop the message
