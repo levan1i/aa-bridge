@@ -9,7 +9,7 @@ phone connected and streams a looping H.264 test video so a head-unit app can be
 Protocol notes: docs from the public reverse-engineering projects plus decoded captures of the real
 dongle (session_ref.json).
 """
-import argparse, json, os, queue, struct, subprocess, sys, threading, time, warnings
+import argparse, errno, json, os, queue, struct, subprocess, sys, threading, time, warnings
 warnings.filterwarnings("ignore")
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -151,6 +151,7 @@ class Box:
         self.txq = queue.PriorityQueue()
         self.txseq = 0
         self.last_tx_ok = 0.0
+        self.tx_broken = False           # a payload was cut short: the car cannot find the next header (see write_all)
         self.overflow = False
         self.reset()
         threading.Thread(target=self.tx_loop, daemon=True).start()
@@ -188,16 +189,36 @@ class Box:
         self.txseq += 1
         self.txq.put((1 if droppable else 0, self.txseq, hdr, payload))
 
+    TX_CHUNK = 16384     # payload pieces per write(): a multiple of the 512-byte packet, so the car sees the same bytes and no
+                         # extra short packet; a single write of ~300 KB (a keyframe) fails on the Pi 4 ("swiotlb buffer is full")
+
+    def write_all(self, data):
+        """Write data to the IN endpoint in pieces; a failed piece is tried again a few times. Once a header is out its whole
+        payload must follow, or the car reads the next messages as that payload and never finds a header again."""
+        for off in range(0, len(data), self.TX_CHUNK):
+            piece = data[off:off + self.TX_CHUNK]
+            for attempt in range(4):
+                try:
+                    os.write(self.ep_in, piece)
+                    break
+                except OSError as e:
+                    if attempt == 3 or e.errno in (errno.ESHUTDOWN, errno.ENODEV):
+                        raise
+                    time.sleep(0.05)
+
     def tx_loop(self):
         while True:
             _, _, hdr, payload = self.txq.get()
             try:
                 os.write(self.ep_in, hdr)
                 if payload:
-                    os.write(self.ep_in, payload)
+                    self.write_all(payload)
                 self.last_tx_ok = time.monotonic()
-            except OSError:
-                pass                              # host gone / reset: drop
+            except OSError as e:
+                if payload and e.errno not in (errno.ESHUTDOWN, errno.ENODEV):
+                    log("!! USB write failed in a payload (%r): the car has lost the framing" % e)
+                    self.tx_broken = True
+                # otherwise the host is gone or reset: drop the message
 
     # -- receiving
     def feed(self, data):

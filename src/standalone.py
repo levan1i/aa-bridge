@@ -57,7 +57,8 @@ NAV_FOCUS = os.environ.get("AA_NAV_FOCUS", "1") == "1"       # 0: leave out 506/
 CARLOG_EVERY = float(os.environ.get("AA_CARLOG_EVERY", "0"))  # seconds between pulls of the car app's own log; 0 = never
 CARLOG_DIR = os.environ.get("AA_CARLOG_DIR", "/var/log/aa-carlog")
 CARLOG_KEEP = int(os.environ.get("AA_CARLOG_KEEP", "8"))     # the car keeps about 2 hours (10 MB); this many pulls are kept, gzipped
-T_LOG = 0xA1                                                 # box -> car: send me your log; it answers with SendFile /tmp/app.log
+USB_WATCHDOG = float(os.environ.get("AA_USB_WATCHDOG", "20"))  # seconds the attached car may take nothing before the USB link is reset; 0 = off
+T_LOG = 0xA1                                                # box -> car: send me your log; it answers with SendFile /tmp/app.log
 CONNECTING = os.environ.get("AA_CONNECTING", "1") == "1"     # show a still picture while no phone is connected
 CALL_STATUS = {"IN_CALL": 4, "ON_HOLD": 5, "INCOMING": 2, "CONFERENCED": 4, "MUTED": 3}   # the firmware's table; anything else is 0
 CALL_INFO = os.environ.get("AA_CALL_INFO", "1") == "1"   # send the car the caller details message (type 42, subtype 100)
@@ -623,11 +624,18 @@ class App:
         def work():
             try:
                 os.makedirs(CARLOG_DIR, exist_ok=True)
-                path = os.path.join(CARLOG_DIR, time.strftime("app-%Y%m%d-%H%M%S.log.gz"))
+                def seq(n):                                  # app-<seq>-<date>.log.gz: numbered, as the clock can be wrong
+                    try:                                     # until the Pi reaches the internet (no real-time clock)
+                        return int(n.split("-")[1]) if n.startswith("app-") and n.endswith(".log.gz") and len(n.split("-")[1]) == 6 else -1
+                    except ValueError:
+                        return -1
+                have = [n for n in os.listdir(CARLOG_DIR) if seq(n) >= 0]
+                nxt = max(map(seq, have), default=0) + 1
+                path = os.path.join(CARLOG_DIR, "app-%06d-%s.log.gz" % (nxt, time.strftime("%Y%m%d-%H%M%S")))
                 with gzip.open(path + ".part", "wb", compresslevel=6) as f:
                     f.write(pay)
                 os.rename(path + ".part", path)
-                old = sorted(n for n in os.listdir(CARLOG_DIR) if n.startswith("app-") and n.endswith(".log.gz"))
+                old = sorted((n for n in os.listdir(CARLOG_DIR) if seq(n) >= 0), key=seq)
                 for n in old[:-CARLOG_KEEP] if CARLOG_KEEP > 0 else []:
                     os.remove(os.path.join(CARLOG_DIR, n))
                 log("car log: %d bytes kept as %s" % (len(pay), path))
@@ -854,6 +862,30 @@ async def leave_usb_gap():
     open(RESTART_MARK, "w").close()
 
 
+async def usb_watchdog(box, udc):
+    """The car is attached but takes nothing from us, or a message went out cut short: the car then reopens its USB link over and
+    over and never finds a header again (seen on the L6, until the gadget was reset). Leave, so systemd starts the service again;
+    the restart drops off USB for AA_USB_GAP seconds and the car connects afresh."""
+    stalled = None
+    while True:
+        await asyncio.sleep(2)
+        try:
+            state = open("/sys/class/udc/%s/state" % udc).read().strip()
+        except OSError:
+            state = ""
+        now = time.monotonic()
+        stuck = state == "configured" and box.txq.qsize() > 300 and now - box.last_tx_ok > USB_WATCHDOG
+        if box.tx_broken and state == "configured":
+            why = "a message to the car went out cut short"
+        elif stuck:
+            why = "the car has taken nothing for %.0f s with %d messages waiting" % (now - box.last_tx_ok, box.txq.qsize())
+        else:
+            continue
+        log("USB watchdog: %s; restarting to reset the USB link" % why)
+        sys.stdout.flush()
+        os._exit(3)
+
+
 async def amain(a):
     loop = asyncio.get_running_loop()
     ref = json.load(open(a.ref))
@@ -889,6 +921,8 @@ async def amain(a):
                     app.test_frame(data)
         await loop.create_datagram_endpoint(_Test, local_addr=("127.0.0.1", TEST_PORT))
         log("test frames: listening on UDP %d" % TEST_PORT)
+    if USB_WATCHDOG > 0:
+        asyncio.ensure_future(usb_watchdog(box, a.udc))
     if CARLOG_EVERY > 0:
         asyncio.ensure_future(app.carlog_loop())
         log("car log: pulled every %g s into %s" % (CARLOG_EVERY, CARLOG_DIR))
